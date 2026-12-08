@@ -28,7 +28,6 @@ jobs:
       - name: Prepare pinned worktrees
         run: |
           mkdir -p "$RUNNER_TEMP/results/bin"
-          echo "CARGO_TARGET_DIR=$RUNNER_TEMP/build" >> "$GITHUB_ENV"
           echo "CRITERION_HOME=$RUNNER_TEMP/results/criterion" >> "$GITHUB_ENV"
           git worktree add --detach "$RUNNER_TEMP/baseline" "$BASELINE"
           git worktree add --detach "$RUNNER_TEMP/candidate" "$CANDIDATE"
@@ -46,12 +45,16 @@ jobs:
       - name: Build and test each commit once
         run: |
           for arm in baseline candidate; do
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/build-$arm"
             manifest="$RUNNER_TEMP/$arm/Cargo.toml"
             cargo test --locked --release --manifest-path "$manifest" -p arrow-array --lib array::run_array::tests:: \
               2>&1 | tee "$RUNNER_TEMP/results/$arm-tests.log"
             grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/results/$arm-tests.log"
             cargo bench --locked --manifest-path "$manifest" -p arrow-array --bench run_array --no-run --message-format=json \
               > "$RUNNER_TEMP/results/$arm-build.jsonl" 2> "$RUNNER_TEMP/results/$arm-build.log"
+            jq -s -e --arg source "$RUNNER_TEMP/$arm/arrow-array/benches/run_array.rs" \
+              '[.[] | select(.reason == "compiler-artifact" and .target.name == "run_array" and .executable != null)] | length == 1 and (.[0] | .fresh == false and .target.src_path == $source)' \
+              "$RUNNER_TEMP/results/$arm-build.jsonl"
             executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "run_array" and .executable != null) | .executable' "$RUNNER_TEMP/results/$arm-build.jsonl")
             test -f "$executable"
             cp "$executable" "$RUNNER_TEMP/results/bin/$arm"
@@ -60,6 +63,10 @@ jobs:
               >> "$RUNNER_TEMP/results/source-hashes.txt"
           done
           sha256sum "$RUNNER_TEMP/results/bin/baseline" "$RUNNER_TEMP/results/bin/candidate" > "$RUNNER_TEMP/results/binary-hashes.txt"
+          if cmp -s "$RUNNER_TEMP/results/bin/baseline" "$RUNNER_TEMP/results/bin/candidate"; then
+            echo 'Baseline and candidate binaries are identical; refusing to measure.' >&2
+            exit 1
+          fi
       - name: Smoke and measure in ABBA order
         run: |
           ulimit -v 1048576
