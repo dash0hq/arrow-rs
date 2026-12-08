@@ -18,8 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      BASELINE: c508bf229940a294c32df870e74b6947e5fcc1ba
-      CANDIDATE: 39b0fd80b57a543530b8a616efa8af1fae4d3460
+      UPSTREAM: 562b64dff6c6ea8eb21ff87ad2050dcaa13bd9fe
+      PR: c508bf229940a294c32df870e74b6947e5fcc1ba
+      CURRENT: 39b0fd80b57a543530b8a616efa8af1fae4d3460
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -29,10 +30,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/results/bin"
           echo "CRITERION_HOME=$RUNNER_TEMP/results/criterion" >> "$GITHUB_ENV"
-          git worktree add --detach "$RUNNER_TEMP/baseline" "$BASELINE"
-          git worktree add --detach "$RUNNER_TEMP/candidate" "$CANDIDATE"
-          cmp "$RUNNER_TEMP/baseline/arrow-array/benches/run_array.rs" "$RUNNER_TEMP/candidate/arrow-array/benches/run_array.rs"
-          cmp "$RUNNER_TEMP/baseline/Cargo.lock" "$RUNNER_TEMP/candidate/Cargo.lock"
+          git worktree add --detach "$RUNNER_TEMP/upstream" "$UPSTREAM"
+          git worktree add --detach "$RUNNER_TEMP/pr" "$PR"
+          git worktree add --detach "$RUNNER_TEMP/current" "$CURRENT"
+          for arm in pr current; do
+            cmp "$RUNNER_TEMP/upstream/arrow-array/benches/run_array.rs" "$RUNNER_TEMP/$arm/arrow-array/benches/run_array.rs"
+            cmp "$RUNNER_TEMP/upstream/Cargo.lock" "$RUNNER_TEMP/$arm/Cargo.lock"
+          done
           rustup toolchain install 1.100.1 --profile minimal
           {
             uname -a
@@ -40,11 +44,11 @@ jobs:
             free -h
             df -h "$RUNNER_TEMP"
             rustc --version --verbose
-            printf 'baseline=%s\ncandidate=%s\n' "$BASELINE" "$CANDIDATE"
+            printf 'upstream=%s\npr=%s\ncurrent=%s\n' "$UPSTREAM" "$PR" "$CURRENT"
           } | tee "$RUNNER_TEMP/results/environment.txt"
       - name: Build and test each commit once
         run: |
-          for arm in baseline candidate; do
+          for arm in upstream pr current; do
             export CARGO_TARGET_DIR="$RUNNER_TEMP/build-$arm"
             manifest="$RUNNER_TEMP/$arm/Cargo.toml"
             cargo test --locked --release --manifest-path "$manifest" -p arrow-array --lib array::run_array::tests:: \
@@ -62,20 +66,22 @@ jobs:
             sha256sum "$RUNNER_TEMP/$arm/arrow-array/benches/run_array.rs" "$RUNNER_TEMP/$arm/arrow-array/src/array/run_array.rs" "$manifest" "$RUNNER_TEMP/$arm/Cargo.lock" \
               >> "$RUNNER_TEMP/results/source-hashes.txt"
           done
-          sha256sum "$RUNNER_TEMP/results/bin/baseline" "$RUNNER_TEMP/results/bin/candidate" > "$RUNNER_TEMP/results/binary-hashes.txt"
-          if cmp -s "$RUNNER_TEMP/results/bin/baseline" "$RUNNER_TEMP/results/bin/candidate"; then
-            echo 'Baseline and candidate binaries are identical; refusing to measure.' >&2
-            exit 1
-          fi
-      - name: Smoke and measure in ABBA order
+          sha256sum "$RUNNER_TEMP/results/bin/"* > "$RUNNER_TEMP/results/binary-hashes.txt"
+          test "$(cut -d ' ' -f 1 "$RUNNER_TEMP/results/binary-hashes.txt" | sort -u | wc -l)" -eq 3
+      - name: Smoke and measure in mirrored order
         run: |
           ulimit -v 1048576
-          for arm in baseline candidate; do
+          for arm in upstream pr current; do
             "$RUNNER_TEMP/results/bin/$arm" --test 2>&1 | tee "$RUNNER_TEMP/results/$arm-smoke.log"
           done
           for block in 1 2; do
             position=0
-            for arm in baseline candidate candidate baseline; do
+            if test "$block" -eq 1; then
+              order=(upstream pr current current pr upstream)
+            else
+              order=(pr current upstream upstream current pr)
+            fi
+            for arm in "${order[@]}"; do
               position=$((position + 1))
               sha256sum --check "$RUNNER_TEMP/results/binary-hashes.txt"
               sha256sum --check "$RUNNER_TEMP/results/source-hashes.txt"
@@ -84,7 +90,7 @@ jobs:
                 2>&1 | tee "$RUNNER_TEMP/results/$label.log"
             done
           done
-          test "$(find "$CRITERION_HOME" -name sample.json -not -path '*/new/*' -not -path '*/base/*' | wc -l)" -eq 88
+          test "$(find "$CRITERION_HOME" -name sample.json -not -path '*/new/*' -not -path '*/base/*' | wc -l)" -eq 132
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
