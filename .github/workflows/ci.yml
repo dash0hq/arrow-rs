@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      BASELINE: 67d2a32e5d4c6fe14ffe22afaeab641ce4b7eefc
-      CANDIDATE: f66324ec1c829f458f4f51d64f9bd82b007d277b
+      BASELINE: c508bf229940a294c32df870e74b6947e5fcc1ba
+      CANDIDATE: 39b0fd80b57a543530b8a616efa8af1fae4d3460
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -84,7 +84,7 @@ jobs:
                 2>&1 | tee "$RUNNER_TEMP/results/$label.log"
             done
           done
-          test "$(find "$CRITERION_HOME" -name sample.json -not -path '*/new/*' -not -path '*/base/*' | wc -l)" -eq 80
+          test "$(find "$CRITERION_HOME" -name sample.json -not -path '*/new/*' -not -path '*/base/*' | wc -l)" -eq 88
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
