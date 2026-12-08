@@ -2,163 +2,86 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-name: CI
+name: Run-array validity comparison
 
 on:
-  pull_request:
-  merge_group:
-    types: [checks_requested]
   push:
-    # Forks need CI on feature branches as well as main. The selector job
-    # ignores upstream feature-branch pushes, which are tested by their PRs.
-    branches-ignore:
-      - asf-site
-      # Merge queue commits are validated by the merge_group event, not push.
-      # A skipped Required Checks job on a queue-branch push can satisfy the gate early.
-      - 'gh-readonly-queue/**'
-      # Dependabot branches live upstream, so their push runs skip Required Checks.
-      # That skip can let the PR enter the merge queue before its PR run finishes.
-      - 'dependabot/**'
+    branches: [dat-558-benchmark-runner]
   workflow_dispatch:
-
-concurrency:
-  # Fork pushes and manual runs share a branch group so newer runs replace both.
-  group: ${{ github.repository }}-${{ github.repository != 'apache/arrow-rs' && github.event_name == 'workflow_dispatch' && 'push' || github.event_name }}-${{ github.event.pull_request.number || (github.repository != 'apache/arrow-rs' && github.ref) || github.sha }}-${{ github.workflow }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  changes:
-    name: Select and validate CI suites
-    if: github.event_name != 'push' || github.repository != 'apache/arrow-rs' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-slim
-    outputs:
-      suites: ${{ steps.select.outputs.suites }}
-      cache-refresh-only: ${{ steps.select.outputs.cache-refresh-only }}
-      fork-pr: ${{ steps.select.outputs.fork-pr }}
+  compare:
+    if: github.repository == 'dash0hq/arrow-rs'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASELINE: 67d2a32e5d4c6fe14ffe22afaeab641ce4b7eefc
+      CANDIDATE: f66324ec1c829f458f4f51d64f9bd82b007d277b
+      CARGO_TARGET_DIR: ${{ runner.temp }}/build
+      CRITERION_HOME: ${{ runner.temp }}/results/criterion
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # PR routing uses the merge base, including changes from all commits.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: Install CI configuration dependency
+      - name: Prepare pinned worktrees
         run: |
-          for attempt in 1 2 3; do
-            python3 -m pip install PyYAML==6.0.3 && break
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 5
-          done
-      - name: Validate CI configuration and routing
-        run: python3 .github/ci/scripts/check-ci-config.py
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: '24'
-      - name: Test fork CI status bridge
-        run: node --test .github/ci/scripts/test-fork-ci-status.cjs
-      - name: Select suites
-        id: select
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: python3 .github/ci/scripts/compute-changes.py
-
-  arrow:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'arrow')
-    uses: $/.github/workflows/arrow.yml
-
-  arrow-flight:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'arrow-flight')
-    uses: $/.github/workflows/arrow_flight.yml
-
-  parquet:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'parquet')
-    uses: $/.github/workflows/parquet.yml
-    with:
-      cache-refresh-only: ${{ needs.changes.outputs.cache-refresh-only == 'true' }}
-
-  integration:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'integration')
-    uses: $/.github/workflows/integration.yml
-    with:
-      cache-refresh-only: ${{ needs.changes.outputs.cache-refresh-only == 'true' }}
-
-  audit:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'audit')
-    uses: $/.github/workflows/audit.yml
-
-  dev:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'dev')
-    uses: $/.github/workflows/dev.yml
-
-  rust:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'rust')
-    uses: $/.github/workflows/rust.yml
-    with:
-      lint-only: ${{ needs.changes.outputs.fork-pr == 'true' }}
-
-  docs:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.suites), 'docs')
-    # Only the deploy job in docs.yml requests write access, on push to main.
-    permissions:
-      contents: write
-    uses: $/.github/workflows/docs.yml
-
-  required-checks:
-    # Like datafusion-comet: one stable check name even when a reusable
-    # workflow is skipped (its individual check names would be different).
-    name: Required Checks
-    if: always() && (github.event_name != 'push' || github.repository != 'apache/arrow-rs' || github.ref == 'refs/heads/main')
-    permissions: {}
-    needs:
-      - changes
-      - arrow
-      - arrow-flight
-      - parquet
-      - integration
-      - audit
-      - dev
-      - rust
-      - docs
-    runs-on: ubuntu-slim
-    steps:
-      - name: Summarize suite results
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: echo "$NEEDS"
-      - name: Link to fork CI
-        if: needs.changes.outputs.fork-pr == 'true'
-        env:
-          FORK_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
+          mkdir -p "$RUNNER_TEMP/results/bin"
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$BASELINE"
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$CANDIDATE"
+          cmp "$RUNNER_TEMP/baseline/arrow-array/benches/run_array.rs" "$RUNNER_TEMP/candidate/arrow-array/benches/run_array.rs"
+          cmp "$RUNNER_TEMP/baseline/Cargo.lock" "$RUNNER_TEMP/candidate/Cargo.lock"
+          rustup toolchain install 1.100.1 --profile minimal
           {
-            printf 'Full test results: [CI on %s](https://github.com/%s/actions/workflows/ci.yml).\n\n' "$FORK_REPOSITORY" "$FORK_REPOSITORY"
-            printf 'Look for commit `%s`. Enable Actions in your fork and push your branch if no run exists.\n\n' "$PR_HEAD_SHA"
-            printf 'This upstream PR run checks formatting and contributor hygiene. The merge queue runs the required CI checks before merge.\n'
-          } >> "$GITHUB_STEP_SUMMARY"
-      # Fork PRs to main only run lightweight checks here. The informational
-      # CI (fork) check is separate; the merge queue runs the required suites here.
-      # A failed/cancelled selector or suite must still block merging.
-      # Miri runs separately to reduce runner time:
-      # https://github.com/apache/arrow-rs/issues/11548
-      - name: Fail if any suite failed or was cancelled
-        if: needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+            uname -a
+            lscpu
+            free -h
+            df -h "$RUNNER_TEMP"
+            rustc --version --verbose
+            printf 'baseline=%s\ncandidate=%s\n' "$BASELINE" "$CANDIDATE"
+          } | tee "$RUNNER_TEMP/results/environment.txt"
+      - name: Build and test each commit once
         run: |
-          echo "::error::One or more CI suites did not succeed. See the results above."
-          exit 1
+          for arm in baseline candidate; do
+            manifest="$RUNNER_TEMP/$arm/Cargo.toml"
+            cargo test --locked --release --manifest-path "$manifest" -p arrow-array --lib array::run_array::tests:: \
+              2>&1 | tee "$RUNNER_TEMP/results/$arm-tests.log"
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/results/$arm-tests.log"
+            cargo bench --locked --manifest-path "$manifest" -p arrow-array --bench run_array --no-run --message-format=json \
+              > "$RUNNER_TEMP/results/$arm-build.jsonl" 2> "$RUNNER_TEMP/results/$arm-build.log"
+            executable=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "run_array" and .executable != null) | .executable' "$RUNNER_TEMP/results/$arm-build.jsonl")
+            test -f "$executable"
+            cp "$executable" "$RUNNER_TEMP/results/bin/$arm"
+            git -C "$RUNNER_TEMP/$arm" diff --exit-code
+            sha256sum "$RUNNER_TEMP/$arm/arrow-array/benches/run_array.rs" "$RUNNER_TEMP/$arm/arrow-array/src/array/run_array.rs" "$manifest" "$RUNNER_TEMP/$arm/Cargo.lock" \
+              >> "$RUNNER_TEMP/results/source-hashes.txt"
+          done
+          sha256sum "$RUNNER_TEMP/results/bin/baseline" "$RUNNER_TEMP/results/bin/candidate" > "$RUNNER_TEMP/results/binary-hashes.txt"
+      - name: Smoke and measure in ABBA order
+        run: |
+          ulimit -v 1048576
+          for arm in baseline candidate; do
+            "$RUNNER_TEMP/results/bin/$arm" --test 2>&1 | tee "$RUNNER_TEMP/results/$arm-smoke.log"
+          done
+          for block in 1 2; do
+            position=0
+            for arm in baseline candidate candidate baseline; do
+              position=$((position + 1))
+              sha256sum --check "$RUNNER_TEMP/results/binary-hashes.txt"
+              sha256sum --check "$RUNNER_TEMP/results/source-hashes.txt"
+              label="$block-$position-$arm"
+              "$RUNNER_TEMP/results/bin/$arm" --bench --sample-size 50 --warm-up-time 1 --measurement-time 2 --nresamples 10000 --noplot --save-baseline "$label" \
+                2>&1 | tee "$RUNNER_TEMP/results/$label.log"
+            done
+          done
+          test "$(find "$CRITERION_HOME" -name sample.json -not -path '*/new/*' -not -path '*/base/*' | wc -l)" -eq 80
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: run-array-validity-comparison
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 14
